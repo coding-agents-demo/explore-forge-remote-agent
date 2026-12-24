@@ -115,4 +115,5 @@ The bundled simulator then selects a YAML scenario from the incoming task contex
 ## Contributing and license
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
+Pull requests are automatically checked by Code Reviewer.
 This project is licensed under the [Apache License 2.0](LICENSE).
