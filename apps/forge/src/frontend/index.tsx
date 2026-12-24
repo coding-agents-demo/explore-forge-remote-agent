@@ -89,9 +89,13 @@ const App = () => {
     <Stack space="space.200">
       <Heading size="large">Agent Simulator configuration</Heading>
       <Text>
-        Current state: {saved.state}. A new agent starts as NEVER_CONFIGURED and
-        can only move to CONFIGURED or CONFIGURED_WITH_WARNINGS. After that it
-        moves between NOT_CONFIGURED, CONFIGURED, and CONFIGURED_WITH_WARNINGS.
+        Last reported state: {saved.state}. Saving reports the state to Jira
+        through the Agent Configuration State API. A new agent starts as
+        NEVER_CONFIGURED, which Atlassian sets and nobody can report. From there
+        it can only move to CONFIGURED or CONFIGURED_WITH_WARNINGS. After that
+        it moves between NOT_CONFIGURED, CONFIGURED, and
+        CONFIGURED_WITH_WARNINGS. Only the state is reported to Jira. The
+        reasons and details stay on this page.
       </Text>
       <Text weight="bold">configurationState</Text>
       <RadioGroup
@@ -148,7 +152,11 @@ const App = () => {
         }
       />
       <StatusMessage status={status} />
-      <Button appearance="primary" onClick={save}>
+      <Button
+        appearance="primary"
+        isDisabled={!reachable.includes(draft.state)}
+        onClick={save}
+      >
         Save
       </Button>
     </Stack>

@@ -22,37 +22,52 @@ Quick Tunnel; see [DEVELOPMENT.md](../../DEVELOPMENT.md).
 
 ## Configuration admin page
 
-The manifest also declares a `jira:adminPage` module, **Agent Simulator
-configuration**, that Jira administrators open from Jira settings. It is a UI
-Kit page, defined in [`src/frontend/index.tsx`](src/frontend/index.tsx), backed
-by a resolver in [`src/resolvers/index.ts`](src/resolvers/index.ts).
-The configuration is kept in Forge storage (the `storage:app` scope).
+The connector sets `configuration.supportsLifecycleState: true`,
+so it uses the [Agent Configuration State API](https://developer.atlassian.com/platform/forge/apis-reference/agent-configuration-state-api/)
+(Forge Early Access Program, subject to change).
+A new installation starts as `NEVER_CONFIGURED`, which Atlassian sets,
+and the agent is not active until a state is reported.
+
+The manifest also declares a `jira:adminPage` module, **Agent Simulator configuration**,
+that Jira administrators open from Jira settings.
+It is a UI Kit page, defined in [`src/frontend/index.tsx`](src/frontend/index.tsx),
+backed by a resolver in [`src/resolvers/index.ts`](src/resolvers/index.ts).
+Saving calls `PUT /forge/installation/v1/{installationId}/agent/module/{moduleKey}/configuration-state`
+as the app (`asApp().requestAtlassian`), with the site's cloud ID in `x-cloudid`.
+The API needs no extra OAuth scope.
+Only when that call succeeds does the page store the new state in Forge storage
+(the `storage:app` scope), so it can show the last reported state.
 
 The page edits three values:
 
-- `configurationState`, chosen across all four states;
+- `configurationState`, chosen across the four states;
 - `configurationStateReason`, zero or more reasons the chosen state accepts; and
 - free-text details (up to 500 characters) that explain the state.
 
-| State | Accepted reasons |
-| --- | --- |
-| `NEVER_CONFIGURED` | none |
-| `NOT_CONFIGURED` | `MISSING_CREDENTIALS`, `NO_REPOSITORY_CONNECTED`, `INVALID_PLAN_TIER`, `PARTNER_OUT_OF_CREDITS`, `SERVICE_DEGRADED`, `DATA_SOURCE_UNREACHABLE` |
-| `CONFIGURED` | none |
-| `CONFIGURED_WITH_WARNINGS` | `DATA_SOURCE_UNREACHABLE`, `NO_REPOSITORY_CONNECTED` |
+| State | Agent active? | Accepted reasons |
+| --- | --- | --- |
+| `NEVER_CONFIGURED` | no | none |
+| `NOT_CONFIGURED` | no | `MISSING_CREDENTIALS`, `NO_REPOSITORY_CONNECTED`, `INVALID_PLAN_TIER`, `PARTNER_OUT_OF_CREDITS`, `SERVICE_DEGRADED`, `DATA_SOURCE_UNREACHABLE` |
+| `CONFIGURED` | yes | none |
+| `CONFIGURED_WITH_WARNINGS` | yes | `DATA_SOURCE_UNREACHABLE`, `NO_REPOSITORY_CONNECTED` |
 
-A new installation starts as `NEVER_CONFIGURED`.
-That state can only move to `CONFIGURED` or `CONFIGURED_WITH_WARNINGS`,
-and nothing moves back to it,
-so `NOT_CONFIGURED` always means the agent worked before.
-The page lists every state
-and disables the ones that the current state cannot reach;
-the resolver enforces the same rules.
-The state names and reasons are provisional, as in the Agent Platform proposal.
+The page lists all four states, but `NEVER_CONFIGURED` is never selectable:
+the API does not accept it.
+`NOT_CONFIGURED` is not accepted as the first state either,
+so the page disables the states the last reported state cannot reach,
+and the resolver enforces the same rules.
 
-This page only stores the configuration.
-The remote does not read or report it to Jira yet.
-The tests for the state rules run with `npm test --workspace=rovo-agent-connector`.
+The API takes only `state`.
+The reasons and details are kept on the page and are **not** sent to Jira.
+The reason names are provisional.
+
+Existing installations have no state until one is reported,
+and their agent stays active.
+The page cannot tell that case from a new installation
+(there is no read API), so it shows `NEVER_CONFIGURED` until you save a state.
+
+The tests for the state rules and the API call run with
+`npm test --workspace=rovo-agent-connector`.
 
 ## Architecture role
 

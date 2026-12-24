@@ -1,4 +1,5 @@
-import type { ProblemDetails, Result } from "@forge-ahead/errors";
+import { err, type ProblemDetails, type Result } from "@forge-ahead/errors";
+import type { ReportState } from "./configuration-state-api";
 import {
   type Configuration,
   parseConfiguration,
@@ -34,10 +35,15 @@ export async function loadConfiguration(
 
 export async function saveConfiguration(
   store: KeyValueStore,
+  report: ReportState,
   input: unknown,
 ): Promise<Result<Configuration, ProblemDetails>> {
   const current = await loadConfiguration(store);
   const result = validateConfiguration(current.state, input);
-  if (result.isOk()) await store.set(CONFIGURATION_KEY, result.value);
+  if (result.isErr()) return result;
+  // Report first: the stored state must not run ahead of what Jira knows.
+  const reported = await report(result.value.state);
+  if (reported.isErr()) return err(reported.error);
+  await store.set(CONFIGURATION_KEY, result.value);
   return result;
 }

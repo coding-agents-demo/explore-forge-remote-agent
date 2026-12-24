@@ -53,7 +53,6 @@ test("lists the reasons each state accepts", () => {
 
 test("a never-configured agent can only become configured", () => {
   assert.deepEqual(reachableStates("NEVER_CONFIGURED"), [
-    "NEVER_CONFIGURED",
     "CONFIGURED",
     "CONFIGURED_WITH_WARNINGS",
   ]);
@@ -127,18 +126,20 @@ test("rejects NOT_CONFIGURED before the first setup", () => {
   );
 });
 
-test("rejects a return to NEVER_CONFIGURED", () => {
-  const problem = problemOf(
-    validateConfiguration("CONFIGURED", {
-      state: "NEVER_CONFIGURED",
-      reasons: [],
-      details: "",
-    }),
-  );
-  assert.equal(
-    problem.detail,
-    "Cannot change from CONFIGURED to NEVER_CONFIGURED.",
-  );
+test("never accepts NEVER_CONFIGURED, which only Atlassian sets", () => {
+  for (const current of CONFIGURATION_STATES) {
+    const problem = problemOf(
+      validateConfiguration(current, {
+        state: "NEVER_CONFIGURED",
+        reasons: [],
+        details: "",
+      }),
+    );
+    assert.equal(
+      problem.detail,
+      "NEVER_CONFIGURED is set by Atlassian and cannot be reported.",
+    );
+  }
 });
 
 test("rejects an unknown state", () => {

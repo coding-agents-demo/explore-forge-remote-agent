@@ -60,14 +60,14 @@ export function reasonsFor(
   return REASONS_BY_STATE[state];
 }
 
-// NEVER_CONFIGURED is the initial state: it can only move to a configured
-// state, and nothing moves back to it. NOT_CONFIGURED always means the agent
-// worked before.
+// NEVER_CONFIGURED is the initial state, set by Atlassian: it can only move to
+// a configured state, and nobody can report it. NOT_CONFIGURED always means
+// the agent worked before, so it is not accepted as the first state.
 export function reachableStates(
   from: ConfigurationState,
 ): ConfigurationState[] {
   if (from === "NEVER_CONFIGURED") {
-    return ["NEVER_CONFIGURED", "CONFIGURED", "CONFIGURED_WITH_WARNINGS"];
+    return ["CONFIGURED", "CONFIGURED_WITH_WARNINGS"];
   }
   return ["NOT_CONFIGURED", "CONFIGURED", "CONFIGURED_WITH_WARNINGS"];
 }
@@ -98,6 +98,11 @@ export function validateConfiguration(
   const { state, reasons, details } = input;
   if (!isState(state)) {
     return invalid(`Unknown state: ${String(state)}.`);
+  }
+  if (state === "NEVER_CONFIGURED") {
+    return invalid(
+      "NEVER_CONFIGURED is set by Atlassian and cannot be reported.",
+    );
   }
   if (!reachableStates(current).includes(state)) {
     return invalid(`Cannot change from ${current} to ${state}.`);

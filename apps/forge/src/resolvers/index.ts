@@ -1,6 +1,12 @@
 import { kvs } from "@forge/kvs";
+import { asApp, assumeTrustedRoute, getAppContext } from "@forge/api";
 import Resolver from "@forge/resolver";
 
+import {
+  cloudIdFrom,
+  createStateReporter,
+  type RequestAtlassian,
+} from "../configuration-state-api";
 import {
   loadConfiguration,
   saveConfiguration,
@@ -9,10 +15,19 @@ import {
 
 const resolver = new Resolver();
 
+const requestAtlassian: RequestAtlassian = (path, init) =>
+  asApp().requestAtlassian(assumeTrustedRoute(path), init);
+
 resolver.define("getConfiguration", () => loadConfiguration(kvs));
 
-resolver.define("saveConfiguration", async ({ payload }) =>
-  toSaveResponse(await saveConfiguration(kvs, payload)),
-);
+resolver.define("saveConfiguration", async ({ payload, context }) => {
+  const cloudId = cloudIdFrom(context.installContext);
+  if (!cloudId) throw new Error("The install context has no cloud ID.");
+  const report = createStateReporter(requestAtlassian, {
+    installationId: getAppContext().installationAri.installationId,
+    cloudId,
+  });
+  return toSaveResponse(await saveConfiguration(kvs, report, payload));
+});
 
 export const handler = resolver.getDefinitions();

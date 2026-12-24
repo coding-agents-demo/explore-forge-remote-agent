@@ -5,6 +5,11 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 manifest="$root/apps/forge/manifest.yml"
 test "$(yq -r '.modules["rovo:agentConnector"][0].protocols.agent2Agent.jsonRpcTransport.streaming' "$manifest")" = true
 
+# The connector opts in to the Agent Configuration State API, and the admin page
+# reports state for the module key that the code targets.
+test "$(yq -r '.modules["rovo:agentConnector"][0].configuration.supportsLifecycleState' "$manifest")" = true
+test "$(yq -r '.modules["rovo:agentConnector"][0].key' "$manifest")" = "$(sed -n 's/^export const AGENT_MODULE_KEY = "\(.*\)";$/\1/p' "$root/apps/forge/src/configuration-state-api.ts")"
+
 # The configuration admin page is a UI Kit page backed by a resolver function.
 page='.modules["jira:adminPage"][0]'
 test "$(yq -r "$page.render" "$manifest")" = native
