@@ -1,7 +1,7 @@
+import type { ProblemDetails, Result } from "@forge-ahead/errors";
 import {
   type Configuration,
-  DEFAULT_CONFIGURATION,
-  type Result,
+  parseConfiguration,
   validateConfiguration,
 } from "./configuration-state";
 
@@ -12,20 +12,32 @@ export interface KeyValueStore {
   set(key: string, value: unknown): Promise<void>;
 }
 
+export type SaveConfigurationResponse =
+  | { configuration: Configuration }
+  | { problem: ProblemDetails };
+
+// The resolver answers over the Forge bridge, which carries plain data only,
+// so a Result is unwrapped into one of two plain shapes.
+export function toSaveResponse(
+  result: Result<Configuration, ProblemDetails>,
+): SaveConfigurationResponse {
+  return result.isOk()
+    ? { configuration: result.value }
+    : { problem: result.error };
+}
+
 export async function loadConfiguration(
   store: KeyValueStore,
 ): Promise<Configuration> {
-  const stored = await store.get(CONFIGURATION_KEY);
-  // Only saveConfiguration writes this key, and it stores validated values.
-  return (stored as Configuration | undefined) ?? DEFAULT_CONFIGURATION;
+  return parseConfiguration(await store.get(CONFIGURATION_KEY));
 }
 
 export async function saveConfiguration(
   store: KeyValueStore,
   input: unknown,
-): Promise<Result<Configuration>> {
+): Promise<Result<Configuration, ProblemDetails>> {
   const current = await loadConfiguration(store);
   const result = validateConfiguration(current.state, input);
-  if (result.ok) await store.set(CONFIGURATION_KEY, result.value);
+  if (result.isOk()) await store.set(CONFIGURATION_KEY, result.value);
   return result;
 }

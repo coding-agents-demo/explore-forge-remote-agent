@@ -1,3 +1,10 @@
+import {
+  ok,
+  type ProblemDetails,
+  type Result,
+  StandardError,
+} from "@forge-ahead/errors";
+
 export const CONFIGURATION_STATES = [
   "NEVER_CONFIGURED",
   "NOT_CONFIGURED",
@@ -39,8 +46,6 @@ export interface Configuration {
   details: string;
 }
 
-export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
-
 export const MAX_DETAILS_LENGTH = 500;
 
 export const DEFAULT_CONFIGURATION: Configuration = {
@@ -67,6 +72,10 @@ export function reachableStates(
   return ["NOT_CONFIGURED", "CONFIGURED", "CONFIGURED_WITH_WARNINGS"];
 }
 
+function invalid(message: string): Result<never, ProblemDetails> {
+  return StandardError.getOrDefault(400).error(message);
+}
+
 function isState(value: unknown): value is ConfigurationState {
   return CONFIGURATION_STATES.some((state) => state === value);
 }
@@ -74,7 +83,7 @@ function isState(value: unknown): value is ConfigurationState {
 export function validateConfiguration(
   current: ConfigurationState,
   input: unknown,
-): Result<Configuration> {
+): Result<Configuration, ProblemDetails> {
   if (
     typeof input !== "object" ||
     input === null ||
@@ -84,43 +93,40 @@ export function validateConfiguration(
     !Array.isArray(input.reasons) ||
     typeof input.details !== "string"
   ) {
-    return {
-      ok: false,
-      error: "Configuration must have a state, reasons, and details.",
-    };
+    return invalid("Configuration must have a state, reasons, and details.");
   }
   const { state, reasons, details } = input;
   if (!isState(state)) {
-    return { ok: false, error: `Unknown state: ${String(state)}.` };
+    return invalid(`Unknown state: ${String(state)}.`);
   }
   if (!reachableStates(current).includes(state)) {
-    return {
-      ok: false,
-      error: `Cannot change from ${current} to ${state}.`,
-    };
+    return invalid(`Cannot change from ${current} to ${state}.`);
   }
   const allowed: readonly unknown[] = reasonsFor(state);
   for (const reason of reasons) {
     if (!allowed.includes(reason)) {
-      return {
-        ok: false,
-        error: `Reason ${String(reason)} is not valid for ${state}.`,
-      };
+      return invalid(`Reason ${String(reason)} is not valid for ${state}.`);
     }
   }
   const trimmed = details.trim();
   if (trimmed.length > MAX_DETAILS_LENGTH) {
-    return {
-      ok: false,
-      error: `Details must be at most ${MAX_DETAILS_LENGTH} characters.`,
-    };
+    return invalid(`Details must be at most ${MAX_DETAILS_LENGTH} characters.`);
   }
-  return {
-    ok: true,
-    value: {
-      state,
-      reasons: reasonsFor(state).filter((reason) => reasons.includes(reason)),
-      details: trimmed,
-    },
-  };
+  return ok({
+    state,
+    reasons: reasonsFor(state).filter((reason) => reasons.includes(reason)),
+    details: trimmed,
+  });
+}
+
+// A stored value can predate a schema change or a rename of a reason, so it is
+// validated rather than trusted. An invalid value reads as never configured.
+export function parseConfiguration(input: unknown): Configuration {
+  const state =
+    typeof input === "object" && input !== null && "state" in input
+      ? input.state
+      : undefined;
+  if (!isState(state)) return DEFAULT_CONFIGURATION;
+  const result = validateConfiguration(state, input);
+  return result.isOk() ? result.value : DEFAULT_CONFIGURATION;
 }

@@ -18,8 +18,8 @@ import {
   MAX_DETAILS_LENGTH,
   reachableStates,
   reasonsFor,
-  type Result,
 } from "../configuration-state";
+import type { SaveConfigurationResponse } from "../configuration-store";
 
 // Without invoke metadata the bridge resolves to the resolver's return value.
 async function call<T>(functionKey: string, payload?: Configuration) {
@@ -28,37 +28,60 @@ async function call<T>(functionKey: string, payload?: Configuration) {
 
 type Status = { appearance: "success" | "error"; message: string };
 
+function failure(error: unknown): Status {
+  return {
+    appearance: "error",
+    message: error instanceof Error ? error.message : "The request failed.",
+  };
+}
+
+function StatusMessage({ status }: { status: Status | undefined }) {
+  return status ? (
+    <SectionMessage appearance={status.appearance}>
+      <Text>{status.message}</Text>
+    </SectionMessage>
+  ) : null;
+}
+
 const App = () => {
   const [saved, setSaved] = useState<Configuration | undefined>();
   const [draft, setDraft] = useState<Configuration | undefined>();
   const [status, setStatus] = useState<Status | undefined>();
 
   useEffect(() => {
-    call<Configuration>("getConfiguration").then((configuration) => {
-      setSaved(configuration);
-      setDraft(configuration);
-    });
+    call<Configuration>("getConfiguration")
+      .then((configuration) => {
+        setSaved(configuration);
+        setDraft(configuration);
+      })
+      .catch((error: unknown) => setStatus(failure(error)));
   }, []);
 
-  if (!saved || !draft) return <Text>Loading...</Text>;
+  if (!saved || !draft) {
+    return status ? <StatusMessage status={status} /> : <Text>Loading...</Text>;
+  }
 
   const reachable = reachableStates(saved.state);
   const reasons = reasonsFor(draft.state);
 
   const save = async () => {
-    const result = await call<Result<Configuration>>(
-      "saveConfiguration",
-      draft,
-    );
-    if (result.ok) {
-      setSaved(result.value);
-      setDraft(result.value);
-      setStatus({
-        appearance: "success",
-        message: "Configuration saved.",
-      });
-    } else {
-      setStatus({ appearance: "error", message: result.error });
+    try {
+      const response = await call<SaveConfigurationResponse>(
+        "saveConfiguration",
+        draft,
+      );
+      if ("configuration" in response) {
+        setSaved(response.configuration);
+        setDraft(response.configuration);
+        setStatus({ appearance: "success", message: "Configuration saved." });
+      } else {
+        setStatus({
+          appearance: "error",
+          message: response.problem.detail ?? "The change was rejected.",
+        });
+      }
+    } catch (error) {
+      setStatus(failure(error));
     }
   };
 
@@ -124,11 +147,7 @@ const App = () => {
           setDraft({ ...draft, details: event.target.value ?? "" })
         }
       />
-      {status && (
-        <SectionMessage appearance={status.appearance}>
-          <Text>{status.message}</Text>
-        </SectionMessage>
-      )}
+      <StatusMessage status={status} />
       <Button appearance="primary" onClick={save}>
         Save
       </Button>
