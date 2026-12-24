@@ -1,0 +1,143 @@
+import { invoke } from "@forge/bridge";
+import ForgeReconciler, {
+  CheckboxGroup,
+  Heading,
+  Label,
+  RadioGroup,
+  SectionMessage,
+  Stack,
+  Text,
+  TextArea,
+  Button,
+} from "@forge/react";
+import React, { useEffect, useState } from "react";
+
+import {
+  CONFIGURATION_STATES,
+  type Configuration,
+  MAX_DETAILS_LENGTH,
+  reachableStates,
+  reasonsFor,
+  type Result,
+} from "../configuration-state";
+
+// Without invoke metadata the bridge resolves to the resolver's return value.
+async function call<T>(functionKey: string, payload?: Configuration) {
+  return (await invoke(functionKey, payload)) as T;
+}
+
+type Status = { appearance: "success" | "error"; message: string };
+
+const App = () => {
+  const [saved, setSaved] = useState<Configuration | undefined>();
+  const [draft, setDraft] = useState<Configuration | undefined>();
+  const [status, setStatus] = useState<Status | undefined>();
+
+  useEffect(() => {
+    call<Configuration>("getConfiguration").then((configuration) => {
+      setSaved(configuration);
+      setDraft(configuration);
+    });
+  }, []);
+
+  if (!saved || !draft) return <Text>Loading...</Text>;
+
+  const reachable = reachableStates(saved.state);
+  const reasons = reasonsFor(draft.state);
+
+  const save = async () => {
+    const result = await call<Result<Configuration>>(
+      "saveConfiguration",
+      draft,
+    );
+    if (result.ok) {
+      setSaved(result.value);
+      setDraft(result.value);
+      setStatus({
+        appearance: "success",
+        message: "Configuration saved.",
+      });
+    } else {
+      setStatus({ appearance: "error", message: result.error });
+    }
+  };
+
+  return (
+    <Stack space="space.200">
+      <Heading size="large">Agent Simulator configuration</Heading>
+      <Text>
+        Current state: {saved.state}. A new agent starts as NEVER_CONFIGURED and
+        can only move to CONFIGURED or CONFIGURED_WITH_WARNINGS. After that it
+        moves between NOT_CONFIGURED, CONFIGURED, and CONFIGURED_WITH_WARNINGS.
+      </Text>
+      <Text weight="bold">configurationState</Text>
+      <RadioGroup
+        name="configurationState"
+        value={draft.state}
+        options={CONFIGURATION_STATES.map((state) => ({
+          name: "configurationState",
+          label: state,
+          value: state,
+          isDisabled: !reachable.includes(state),
+        }))}
+        onChange={(event) => {
+          const state = CONFIGURATION_STATES.find(
+            (candidate) => candidate === event.target.value,
+          );
+          if (state) {
+            setDraft({
+              ...draft,
+              state,
+              reasons: reasonsFor(state).filter((reason) =>
+                draft.reasons.includes(reason),
+              ),
+            });
+          }
+        }}
+      />
+      {reasons.length > 0 && (
+        <>
+          <Text weight="bold">configurationStateReason</Text>
+          <CheckboxGroup
+            name="configurationStateReason"
+            value={draft.reasons}
+            options={reasons.map((reason) => ({
+              label: reason,
+              value: reason,
+            }))}
+            onChange={(selected) =>
+              setDraft({
+                ...draft,
+                reasons: reasons.filter((reason) => selected.includes(reason)),
+              })
+            }
+          />
+        </>
+      )}
+      <Label labelFor="details">
+        Details (up to {MAX_DETAILS_LENGTH} characters)
+      </Label>
+      <TextArea
+        id="details"
+        value={draft.details}
+        onChange={(event) =>
+          setDraft({ ...draft, details: event.target.value ?? "" })
+        }
+      />
+      {status && (
+        <SectionMessage appearance={status.appearance}>
+          <Text>{status.message}</Text>
+        </SectionMessage>
+      )}
+      <Button appearance="primary" onClick={save}>
+        Save
+      </Button>
+    </Stack>
+  );
+};
+
+ForgeReconciler.render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);

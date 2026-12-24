@@ -20,6 +20,40 @@ A2A task handling and agent work; this app makes that remote available to Jira.
 time. The local development workflow writes it after creating a Cloudflare
 Quick Tunnel; see [DEVELOPMENT.md](../../DEVELOPMENT.md).
 
+## Configuration admin page
+
+The manifest also declares a `jira:adminPage` module, **Agent Simulator
+configuration**, that Jira administrators open from Jira settings. It is a UI
+Kit page, defined in [`src/frontend/index.tsx`](src/frontend/index.tsx), backed
+by a resolver in [`src/resolvers/index.ts`](src/resolvers/index.ts).
+The configuration is kept in Forge storage (the `storage:app` scope).
+
+The page edits three values:
+
+- `configurationState`, chosen across all four states;
+- `configurationStateReason`, zero or more reasons the chosen state accepts; and
+- free-text details (up to 500 characters) that explain the state.
+
+| State | Accepted reasons |
+| --- | --- |
+| `NEVER_CONFIGURED` | none |
+| `NOT_CONFIGURED` | `MISSING_CREDENTIALS`, `NO_REPOSITORY_CONNECTED`, `INVALID_PLAN_TIER`, `PARTNER_OUT_OF_CREDITS`, `SERVICE_DEGRADED`, `DATA_SOURCE_UNREACHABLE` |
+| `CONFIGURED` | none |
+| `CONFIGURED_WITH_WARNINGS` | `DATA_SOURCE_UNREACHABLE`, `NO_REPOSITORY_CONNECTED` |
+
+A new installation starts as `NEVER_CONFIGURED`.
+That state can only move to `CONFIGURED` or `CONFIGURED_WITH_WARNINGS`,
+and nothing moves back to it,
+so `NOT_CONFIGURED` always means the agent worked before.
+The page lists every state
+and disables the ones that the current state cannot reach;
+the resolver enforces the same rules.
+The state names and reasons are provisional, as in the Agent Platform proposal.
+
+This page only stores the configuration.
+The remote does not read or report it to Jira yet.
+The tests for the state rules run with `npm test --workspace=rovo-agent-connector`.
+
 ## Architecture role
 
 ```text
