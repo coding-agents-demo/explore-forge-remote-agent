@@ -52,6 +52,21 @@ broadening this sample into a durable or relay-based design.
 | Immediate authentication | Polling (`SendMessage`) with immediate return semantics | Initial `auth-required` | Supported as a distinct immediate paused response. | Do not invent a working event solely for presentation. | `apps/scenarios/auth-resume.yaml`. |
 | Incremental progress | Streaming (`SendStreamingMessage`) | Full event sequence | Jira receives each event on the open stream. | Preserve events; do not apply polling compaction. | `apps/remote/test/scenario-transport.test.ts`. |
 | Later polling update | Polling (`GetTask`) | Current persisted task state | Jira receives the latest meaningful status on its next poll. | Keep task state separate from request transport. | `apps/remote/test/server.test.ts` delayed-progress coverage. |
+| Push notification | Push (`SendMessage` with a registered webhook) | Every task event the remote publishes: the initial task, each status update, and each artifact update | The remote POSTs each event to the webhook, in order per task, with the token in `X-A2A-Notification-Token`. A webhook that is not a public `https` URL is rejected with `-32602` before any work starts, and redirects are not followed. | Keep task state separate from request transport. | `apps/remote/test/server.test.ts` push coverage and `apps/remote/test/push-notifications.test.ts`. |
+
+## Push notifications
+
+The Forge manifest declares two agents that share this remote and its Agent Card.
+**Agent Simulator Push** opts in to push notifications with
+`jsonRpcTransport.pushNotifications: true`.
+**Agent Simulator** does not opt in,
+so Jira never registers a webhook for it,
+even though the shared Agent Card advertises `pushNotifications: true`.
+
+The remote checks each webhook URL as written.
+It does not resolve host names,
+so a name that points to a private address is not caught.
+A production remote must also block private addresses at connect time.
 
 ## Required invariants
 

@@ -100,6 +100,7 @@ async function createFixture(
     enableRealJiraCallbacks,
     jiraFetch,
     logRequestData,
+    pushFetch,
     remoteLogger,
     fitClaims = {},
   }: {
@@ -110,6 +111,7 @@ async function createFixture(
     enableRealJiraCallbacks?: boolean;
     jiraFetch?: typeof fetch;
     logRequestData?: boolean;
+    pushFetch?: typeof fetch;
     remoteLogger?: RemoteLogRecordLogger;
     fitClaims?: Record<string, unknown>;
   } = {},
@@ -164,6 +166,7 @@ async function createFixture(
     ...(enableRealJiraCallbacks ? { enableRealJiraCallbacks } : {}),
     ...(jiraFetch ? { jiraFetch } : {}),
     ...(logRequestData === undefined ? {} : { logRequestData }),
+    ...(pushFetch ? { pushFetch } : {}),
     ...(remoteLogger ? { remoteLogger } : {}),
   } as never);
   assert.equal(appResult.isOk(), true);
@@ -269,65 +272,137 @@ test("returns the default scenario task for a verified SendMessage request", asy
   assert.match(body.result.task.status.timestamp, /^\d{4}-\d{2}-\d{2}T/);
 });
 
+function sendMessageWithWebhook(id: string, webhookUrl: string): string {
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    id,
+    method: "SendMessage",
+    params: {
+      message: {
+        contextId: `context-${id}`,
+        messageId: `message-${id}`,
+        role: "ROLE_USER",
+        parts: [{ text: "run with push" }],
+      },
+      configuration: {
+        taskPushNotificationConfig: { url: webhookUrl, token: "webhook-token" },
+      },
+    },
+  });
+}
+
+function recordingPushFetch() {
+  const calls: { url: string; init: RequestInit | undefined }[] = [];
+  let notify: () => void = () => {};
+  const firstCall = new Promise<void>((resolve) => {
+    notify = resolve;
+  });
+  const pushFetch: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), init });
+    notify();
+    return new Response(null, { status: 200 });
+  };
+  return { calls, firstCall, pushFetch };
+}
+
 test("pushes task updates to the webhook a SendMessage request registers", {
   timeout: 5000,
 }, async (t) => {
-  const pushes: { body: string; token: string | undefined }[] = [];
-  let notifyPush: () => void = () => {};
-  const firstPush = new Promise<void>((resolve) => {
-    notifyPush = resolve;
+  const { calls, firstCall, pushFetch } = recordingPushFetch();
+  const { request, token } = await createFixture(t, {
+    appId: "test",
+    pushFetch,
   });
-  const webhook = createServer((incoming, outgoing) => {
-    let body = "";
-    incoming.on("data", (chunk) => {
-      body += chunk;
-    });
-    incoming.on("end", () => {
-      pushes.push({
-        body,
-        token: incoming.headers["x-a2a-notification-token"] as
-          | string
-          | undefined,
-      });
-      outgoing.end();
-      notifyPush();
-    });
-  });
-  webhook.listen(0, "127.0.0.1");
-  const webhookUrl = await url(webhook);
-  t.after(() => close(webhook));
-  const { request, token } = await createFixture(t, { appId: "test" });
 
   const response = await request({
     token: token(),
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: "push-1",
-      method: "SendMessage",
-      params: {
-        message: {
-          contextId: "context-push",
-          messageId: "message-push",
-          role: "ROLE_USER",
-          parts: [{ text: "run with push" }],
-        },
-        configuration: {
-          taskPushNotificationConfig: {
-            url: `${webhookUrl}/push`,
-            token: "webhook-token",
-          },
-        },
-      },
-    }),
+    body: sendMessageWithWebhook(
+      "push-1",
+      "https://hooks.example.invalid/push",
+    ),
   });
 
   assert.equal(response.status, 200);
   const body = (await response.json()) as CompletedResponse;
   assert.ok(body.result, JSON.stringify(body));
   // The SDK sends push notifications without awaiting them.
-  await firstPush;
-  assert.equal(pushes[0]?.token, "webhook-token");
-  assert.match(pushes[0]?.body ?? "", new RegExp(body.result.task.id));
+  await firstCall;
+  const [call] = calls;
+  assert.equal(call?.url, "https://hooks.example.invalid/push");
+  assert.equal(call?.init?.method, "POST");
+  assert.deepEqual(call?.init?.headers, {
+    "Content-Type": "application/a2a+json",
+    "X-A2A-Notification-Token": "webhook-token",
+  });
+  // A webhook must not be able to bounce the remote to another address.
+  assert.equal(call?.init?.redirect, "error");
+  assert.match(String(call?.init?.body), new RegExp(body.result.task.id));
+});
+
+test("rejects a push webhook URL that is not a public https URL", async (t) => {
+  const { calls, pushFetch } = recordingPushFetch();
+  const { request, token } = await createFixture(t, {
+    appId: "test",
+    pushFetch,
+  });
+
+  for (const webhookUrl of [
+    "http://hooks.example.invalid/push",
+    "https://127.0.0.1/push",
+    "https://169.254.169.254/latest/meta-data",
+  ]) {
+    const response = await request({
+      token: token(),
+      body: sendMessageWithWebhook("push-rejected", webhookUrl),
+    });
+    const body = (await response.json()) as {
+      error?: { code: number };
+      result?: unknown;
+    };
+    assert.equal(body.error?.code, -32602, webhookUrl);
+    assert.equal(body.result, undefined, webhookUrl);
+  }
+
+  assert.equal(calls.length, 0);
+});
+
+test("rejects a disallowed webhook registered for an existing task", async (t) => {
+  const { calls, pushFetch } = recordingPushFetch();
+  const { request, token } = await createFixture(t, {
+    appId: "test",
+    pushFetch,
+  });
+  const sent = await request({
+    token: token(),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "task-1",
+      method: "SendMessage",
+      params: {
+        message: {
+          contextId: "context-late",
+          messageId: "message-late",
+          role: "ROLE_USER",
+          parts: [{ text: "run without push" }],
+        },
+      },
+    }),
+  });
+  const { result } = (await sent.json()) as CompletedResponse;
+
+  const response = await request({
+    token: token(),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "create-1",
+      method: "CreateTaskPushNotificationConfig",
+      params: { taskId: result.task.id, url: "https://10.0.0.5/push" },
+    }),
+  });
+
+  const body = (await response.json()) as { error?: { code: number } };
+  assert.equal(body.error?.code, -32602);
+  assert.equal(calls.length, 0);
 });
 
 test("emits safe structured logs for authenticated completed tasks", async (t) => {

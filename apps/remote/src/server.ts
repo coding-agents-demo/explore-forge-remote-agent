@@ -1,5 +1,9 @@
 import type { AgentCard } from "@a2a-js/sdk";
-import { DefaultRequestHandler, InMemoryTaskStore } from "@a2a-js/sdk/server";
+import {
+  DefaultExecutionEventBusManager,
+  DefaultRequestHandler,
+  InMemoryTaskStore,
+} from "@a2a-js/sdk/server";
 import { jsonRpcHandler } from "@a2a-js/sdk/server/express";
 import {
   ok,
@@ -22,6 +26,10 @@ import {
 import express, { type Express } from "express";
 import { createFakeOAuth } from "./fake-oauth.js";
 import { log, verbose } from "./logger.js";
+import {
+  createPushNotificationSender,
+  createPushNotificationStore,
+} from "./push-notifications.js";
 import {
   currentTraceId,
   runWithTraceId,
@@ -55,6 +63,7 @@ type ServerOptions = {
   jiraFetch?: typeof fetch;
   jwksUrl?: string;
   logRequestData?: boolean;
+  pushFetch?: typeof fetch;
   remoteLogger?: RemoteLogRecordLogger;
   scenarioDirectory?: string;
   scenarios?: LoadedScenario[];
@@ -339,6 +348,7 @@ export function createA2aServer({
   jiraFetch = fetch,
   jwksUrl = ATLASSIAN_FORGE_JWKS_URL,
   logRequestData,
+  pushFetch = fetch,
   remoteLogger: configuredRemoteLogger = remoteLogger,
   scenarioDirectory = process.env.SCENARIO_DIRECTORY,
   scenarios,
@@ -381,6 +391,7 @@ export function createA2aServer({
     diagnostics: reportDiagnostics,
     origin: process.env.OAUTH_PUBLIC_BASE_URL,
   });
+  const pushNotificationStore = createPushNotificationStore();
   const requestHandler = new DefaultRequestHandler(
     agentCard,
     new InMemoryTaskStore(),
@@ -400,6 +411,9 @@ export function createA2aServer({
             loadSteps: (id) => loadScenarioSteps(id, scenarioDirectory),
           }),
     }),
+    new DefaultExecutionEventBusManager(),
+    pushNotificationStore,
+    createPushNotificationSender(pushNotificationStore, pushFetch),
   );
   const app = express();
   app.use(

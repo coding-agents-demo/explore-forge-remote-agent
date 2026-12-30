@@ -1,0 +1,176 @@
+import type { StreamResponse, Task } from "@a2a-js/sdk";
+import { RequestMalformedError } from "@a2a-js/sdk/errors";
+import {
+  InMemoryPushNotificationStore,
+  type PushNotificationSender,
+  type PushNotificationStore,
+  V1PushNotificationSerializer,
+} from "@a2a-js/sdk/server";
+import { log } from "./logger.js";
+
+const PUSH_TIMEOUT_MILLISECONDS = 5000;
+
+// Hosts that name a machine or network the remote must not call, even before
+// DNS: reserved suffixes for local and internal names.
+const INTERNAL_HOST_SUFFIXES = [".localhost", ".local", ".internal"];
+
+function isPrivateIpv4(host: string): boolean {
+  const parts = host.split(".").map(Number);
+  const [a = 0, b = 0] = parts;
+  return (
+    a === 0 || // "this" network, including 0.0.0.0
+    a === 10 ||
+    a === 127 || // loopback
+    (a === 100 && b >= 64 && b <= 127) || // carrier-grade NAT
+    (a === 169 && b === 254) || // link-local, including cloud metadata
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+// `host` is the bracket-free, lower-case form that WHATWG URL produces, so
+// "::ffff:127.0.0.1" arrives as "::ffff:7f00:1".
+function expandIpv6(host: string): number[] {
+  const [head = "", tail] = host.split("::");
+  const headGroups = head ? head.split(":") : [];
+  const tailGroups = tail ? tail.split(":") : [];
+  const missing =
+    tail === undefined ? 0 : 8 - headGroups.length - tailGroups.length;
+  return [
+    ...headGroups,
+    ...Array<string>(missing).fill("0"),
+    ...tailGroups,
+  ].map((group) => Number.parseInt(group, 16));
+}
+
+function isPrivateIpv6(host: string): boolean {
+  const groups = expandIpv6(host);
+  const [first = 0] = groups;
+  const isMappedIpv4 =
+    groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff;
+  if (isMappedIpv4) {
+    const [high = 0, low = 0] = groups.slice(6);
+    return isPrivateIpv4(
+      [high >> 8, high & 0xff, low >> 8, low & 0xff].join("."),
+    );
+  }
+  return (
+    groups.every((group) => group === 0) || // unspecified
+    groups.slice(0, 7).every((group) => group === 0) || // loopback
+    (first & 0xfe00) === 0xfc00 || // unique local
+    (first & 0xffc0) === 0xfe80 // link-local
+  );
+}
+
+// A push notification webhook comes from the request, so it is untrusted. The
+// remote only calls public https URLs. This checks the host as written, not
+// what a name resolves to; a production remote must also block private
+// addresses at connect time.
+export function isAllowedPushUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (
+    host === "localhost" ||
+    INTERNAL_HOST_SUFFIXES.some((s) => host.endsWith(s))
+  )
+    return false;
+  if (host.includes(":")) return !isPrivateIpv6(host);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !isPrivateIpv4(host);
+  return true;
+}
+
+// The SDK's in-memory store, but it refuses a webhook URL that is not allowed.
+// Both SendMessage and CreateTaskPushNotificationConfig save through it, so
+// the check covers every way a webhook is registered.
+export function createPushNotificationStore(): PushNotificationStore {
+  const store = new InMemoryPushNotificationStore();
+  return {
+    save: async (taskId, context, config) => {
+      if (!isAllowedPushUrl(config.url))
+        throw new RequestMalformedError(
+          "Push notification URL must be a public https URL.",
+        );
+      await store.save(taskId, context, config);
+    },
+    load: (taskId, context) => store.load(taskId, context),
+    loadWithMetadata: (taskId, context) =>
+      store.loadWithMetadata(taskId, context),
+    delete: (taskId, context, configId) =>
+      store.delete(taskId, context, configId),
+  };
+}
+
+function taskIdOf(response: StreamResponse): string | undefined {
+  const payload = response.payload;
+  if (!payload) return undefined;
+  return payload.$case === "task" ? payload.value.id : payload.value.taskId;
+}
+
+// Like the SDK's DefaultPushNotificationSender (same payload, same headers,
+// updates for one task delivered in order), except that it does not follow
+// redirects, so an allowed webhook cannot send the remote to an address that
+// the store would have refused.
+export function createPushNotificationSender(
+  store: PushNotificationStore,
+  pushFetch: typeof fetch = fetch,
+): PushNotificationSender {
+  const serializer = new V1PushNotificationSerializer();
+  const chains = new Map<string, Promise<void>>();
+
+  async function deliver(
+    response: StreamResponse,
+    taskId: string,
+    context: Parameters<PushNotificationStore["load"]>[1],
+    task: Task | undefined,
+  ): Promise<void> {
+    const { body, contentType } = serializer.serialize(response, task);
+    for (const config of await store.load(taskId, context)) {
+      const headers: Record<string, string> = { "Content-Type": contentType };
+      if (config.authentication?.scheme && config.authentication.credentials)
+        headers.Authorization = `${config.authentication.scheme} ${config.authentication.credentials}`;
+      else if (config.token) headers["X-A2A-Notification-Token"] = config.token;
+      try {
+        const result = await pushFetch(config.url, {
+          method: "POST",
+          headers,
+          body,
+          redirect: "error",
+          signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
+        });
+        if (!result.ok) throw new Error(`HTTP ${result.status}`);
+      } catch (error) {
+        log.warn(
+          {
+            taskId,
+            webhookHost: new URL(config.url).host,
+            error: error instanceof Error ? error.message : String(error),
+          },
+          "[remote → webhook] push notification failed",
+        );
+      }
+    }
+  }
+
+  return {
+    async send(response, context, task) {
+      const taskId = taskIdOf(response);
+      if (!taskId) return;
+      const previous = chains.get(taskId) ?? Promise.resolve();
+      const next = previous.then(() =>
+        deliver(response, taskId, context, task),
+      );
+      chains.set(taskId, next);
+      try {
+        await next;
+      } finally {
+        if (chains.get(taskId) === next) chains.delete(taskId);
+      }
+    },
+  };
+}

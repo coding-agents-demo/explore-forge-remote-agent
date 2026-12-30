@@ -113,7 +113,10 @@ The two agents share one endpoint and one remote,
 so **Agent Simulator Push** runs the same scenarios as **Agent Simulator**;
 it adds no scenarios of its own.
 The remote Agent Card advertises `pushNotifications: true`,
-and the A2A SDK stores each registered webhook and sends the updates.
+and the remote stores each registered webhook and sends the updates.
+The webhook URL comes from the request,
+so the remote accepts only public `https` URLs and does not follow redirects;
+see [push notifications in the compatibility reference](../../docs/reference/jira-remote-agent-a2a-compatibility.md#push-notifications).
 Unlike **Agent Simulator**,
 the push agent does not opt in to the configuration state API,
 so the admin page does not apply to it.
