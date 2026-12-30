@@ -301,6 +301,7 @@ const agentCard: AgentCard = {
       },
     ],
     streaming: true,
+    pushNotifications: true,
   },
   securitySchemes: {},
   securityRequirements: [],

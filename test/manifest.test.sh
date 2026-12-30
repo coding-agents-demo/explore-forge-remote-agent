@@ -22,6 +22,17 @@ done <<<"$keys"
 test "$(yq -r '.modules["rovo:agentConnector"][0].configuration.supportsLifecycleState' "$manifest")" = true
 test "$(yq -r '.modules["rovo:agentConnector"][0].key' "$manifest")" = "$(sed -n 's/^export const AGENT_MODULE_KEY = "\(.*\)";$/\1/p' "$root/apps/forge/src/configuration-state-api.ts")"
 
+# A second connector opts in to push notifications. It reuses the first
+# connector's endpoint and remote, so it needs no scenarios of its own, and its
+# name says "Push" so people can tell the two agents apart.
+connector='.modules["rovo:agentConnector"][1]'
+test "$(yq -r "$connector.name" "$manifest")" = "Agent Simulator Push"
+test "$(yq -r "$connector.protocols.agent2Agent.jsonRpcTransport.pushNotifications" "$manifest")" = true
+test "$(yq -r "$connector.protocols.agent2Agent.jsonRpcTransport.endpoint" "$manifest")" = "$(yq -r '.modules["rovo:agentConnector"][0].protocols.agent2Agent.jsonRpcTransport.endpoint' "$manifest")"
+test "$(yq -r '.modules["rovo:agentConnector"] | length' "$manifest")" = 2
+# Only the push agent opts in, so the first agent keeps polling and streaming.
+test "$(yq -r '.modules["rovo:agentConnector"][0].protocols.agent2Agent.jsonRpcTransport.pushNotifications' "$manifest")" = null
+
 # The configuration admin page is a UI Kit page backed by a resolver function.
 page='.modules["jira:adminPage"][0]'
 test "$(yq -r "$page.render" "$manifest")" = native

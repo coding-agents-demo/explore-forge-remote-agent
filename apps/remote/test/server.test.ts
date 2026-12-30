@@ -269,6 +269,67 @@ test("returns the default scenario task for a verified SendMessage request", asy
   assert.match(body.result.task.status.timestamp, /^\d{4}-\d{2}-\d{2}T/);
 });
 
+test("pushes task updates to the webhook a SendMessage request registers", {
+  timeout: 5000,
+}, async (t) => {
+  const pushes: { body: string; token: string | undefined }[] = [];
+  let notifyPush: () => void = () => {};
+  const firstPush = new Promise<void>((resolve) => {
+    notifyPush = resolve;
+  });
+  const webhook = createServer((incoming, outgoing) => {
+    let body = "";
+    incoming.on("data", (chunk) => {
+      body += chunk;
+    });
+    incoming.on("end", () => {
+      pushes.push({
+        body,
+        token: incoming.headers["x-a2a-notification-token"] as
+          | string
+          | undefined,
+      });
+      outgoing.end();
+      notifyPush();
+    });
+  });
+  webhook.listen(0, "127.0.0.1");
+  const webhookUrl = await url(webhook);
+  t.after(() => close(webhook));
+  const { request, token } = await createFixture(t, { appId: "test" });
+
+  const response = await request({
+    token: token(),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "push-1",
+      method: "SendMessage",
+      params: {
+        message: {
+          contextId: "context-push",
+          messageId: "message-push",
+          role: "ROLE_USER",
+          parts: [{ text: "run with push" }],
+        },
+        configuration: {
+          taskPushNotificationConfig: {
+            url: `${webhookUrl}/push`,
+            token: "webhook-token",
+          },
+        },
+      },
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  const body = (await response.json()) as CompletedResponse;
+  assert.ok(body.result, JSON.stringify(body));
+  // The SDK sends push notifications without awaiting them.
+  await firstPush;
+  assert.equal(pushes[0]?.token, "webhook-token");
+  assert.match(pushes[0]?.body ?? "", new RegExp(body.result.task.id));
+});
+
 test("emits safe structured logs for authenticated completed tasks", async (t) => {
   const records: RemoteLogRecord[] = [];
   const remoteLogger: RemoteLogRecordLogger = {

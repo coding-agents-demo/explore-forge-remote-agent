@@ -11,6 +11,8 @@ A2A task handling and agent work; this app makes that remote available to Jira.
 ## What the manifest declares
 
 - a Jira-only agent named **Agent Simulator**;
+- a second Jira-only agent named **Agent Simulator Push**
+  that opts in to push notifications (see [Push notifications](#push-notifications));
 - A2A protocol version `1.0`;
 - a JSON-RPC endpoint at `/a2a/json-rpc` forwarded to the configured remote;
 - streaming support, so Jira can use `SendStreamingMessage`; and
@@ -97,5 +99,23 @@ That opts this connector into streaming, allowing Jira to send
 `SendStreamingMessage` and receive SSE updates. The remote Agent Card also
 advertises streaming support. Both declarations are needed to represent the
 sample's streaming capability.
+
+## Push notifications
+
+The second connector, **Agent Simulator Push** (`minimal-connector-push`),
+sets `protocols.agent2Agent.jsonRpcTransport.pushNotifications: true`
+and `streaming: false`.
+Jira then registers a webhook with each message it sends,
+and the remote POSTs task updates to that webhook
+instead of Jira polling for them.
+
+The two agents share one endpoint and one remote,
+so **Agent Simulator Push** runs the same scenarios as **Agent Simulator**;
+it adds no scenarios of its own.
+The remote Agent Card advertises `pushNotifications: true`,
+and the A2A SDK stores each registered webhook and sends the updates.
+Unlike **Agent Simulator**,
+the push agent does not opt in to the configuration state API,
+so the admin page does not apply to it.
 
 For delivery-model guidance, see [Polling vs Streaming](../../docs/explanation/polling-vs-streaming.md).
