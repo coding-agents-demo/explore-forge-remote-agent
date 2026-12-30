@@ -147,10 +147,11 @@ export function createPushNotificationSender(
         const headers: Record<string, string> = {
           "Content-Type": contentType,
         };
+        // The token and the credentials are independent: the webhook may
+        // check either or both, so send whatever the caller registered.
         if (config.authentication?.scheme && config.authentication.credentials)
           headers.Authorization = `${config.authentication.scheme} ${config.authentication.credentials}`;
-        else if (config.token)
-          headers["X-A2A-Notification-Token"] = config.token;
+        if (config.token) headers["X-A2A-Notification-Token"] = config.token;
         try {
           const result = await pushFetch(config.url, {
             method: "POST",
@@ -159,7 +160,12 @@ export function createPushNotificationSender(
             redirect: "error",
             signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
           });
-          if (!result.ok) throw new Error(`HTTP ${result.status}`);
+          if (!result.ok)
+            // Which credentials went out (never their values) helps to
+            // diagnose a 401 or 403 from the webhook.
+            throw new Error(
+              `HTTP ${result.status} (sent: ${Object.keys(headers).join(", ")}; www-authenticate: ${result.headers.get("www-authenticate") ?? "none"})`,
+            );
         } catch (error) {
           warn(error, new URL(config.url).host);
         }

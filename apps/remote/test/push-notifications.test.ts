@@ -97,3 +97,49 @@ test("keeps delivering a task's updates after one of them fails", async () => {
   );
   assert.deepEqual(delivered, ["https://hooks.example.invalid/push"]);
 });
+
+test("sends both the notification token and the authentication credentials", async () => {
+  const requests: Record<string, string>[] = [];
+  const sender = createPushNotificationSender(
+    {
+      load: async () => [
+        {
+          url: "https://hooks.example.invalid/both",
+          token: "notification-token",
+          authentication: { scheme: "Bearer", credentials: "webhook-secret" },
+        },
+        {
+          url: "https://hooks.example.invalid/auth-only",
+          token: "",
+          authentication: { scheme: "Bearer", credentials: "webhook-secret" },
+        },
+      ],
+    } as unknown as PushNotificationStore,
+    async (_input, init) => {
+      requests.push(init?.headers as Record<string, string>);
+      return new Response(null, { status: 200 });
+    },
+  );
+
+  await sender.send(
+    {
+      payload: {
+        $case: "statusUpdate",
+        value: { taskId: "task-1", contextId: "context-1" },
+      },
+    } as unknown as StreamResponse,
+    {} as never,
+  );
+
+  assert.deepEqual(requests, [
+    {
+      "Content-Type": "application/a2a+json",
+      Authorization: "Bearer webhook-secret",
+      "X-A2A-Notification-Token": "notification-token",
+    },
+    {
+      "Content-Type": "application/a2a+json",
+      Authorization: "Bearer webhook-secret",
+    },
+  ]);
+});
