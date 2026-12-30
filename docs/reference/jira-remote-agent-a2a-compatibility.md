@@ -103,6 +103,28 @@ guide:
   so a name that points to a private address is not caught.
   A production remote must also block private addresses at connect time.
 
+### Telling the delivery models apart in the logs
+
+The remote logs how Jira receives each task's updates
+in a `delivery` field on its task and status lines
+and on the `SendMessage response` line:
+
+| `delivery` | Request that started it | How Jira gets updates |
+| --- | --- | --- |
+| `streaming` | `SendStreamingMessage` | Over the open SSE response. |
+| `polling` | `SendMessage` without a callback | Jira calls `GetTask`. |
+| `push` | `SendMessage` with `taskPushNotificationConfig` | The remote POSTs to the callback URL. |
+
+For `push`, three more lines show the callback itself.
+`[Jira → remote] push notification callback registered`
+names the callback host and the authentication scheme.
+`[remote → webhook] push notification sent`
+names the event, the task state, and the HTTP status Jira answered with,
+plus `ignored=true` when Jira took no action.
+`[remote → webhook] push notification failed` names the status or error.
+None of them log the token or the URL path.
+A task that shows `delivery=push` but no `sent` lines did not reach Jira.
+
 ## Required invariants
 
 - A normal active polling task retains the event that establishes the task

@@ -385,6 +385,79 @@ test("authenticates Jira's ForgeToken callback with the forwarded app system tok
   });
 });
 
+test("tells streaming, polling, and push delivery apart in the logs", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const { request, token } = await createFixture(t, {
+    appId: "test",
+    pushFetch: async () => new Response(null, { status: 202 }),
+  });
+  const send = async (
+    contextId: string,
+    method: string,
+    configuration?: object,
+  ) => {
+    const response = await request({
+      token: token(),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: contextId,
+        method,
+        params: {
+          message: {
+            contextId,
+            messageId: `message-${contextId}`,
+            role: "ROLE_USER",
+            parts: [{ text: "hello" }],
+          },
+          ...(configuration ? { configuration } : {}),
+        },
+      }),
+    });
+    await response.text();
+  };
+
+  await send("ctx-streaming", "SendStreamingMessage");
+  await send("ctx-polling", "SendMessage");
+  await send("ctx-push", "SendMessage", {
+    returnImmediately: true,
+    taskPushNotificationConfig: {
+      url: "https://hooks.example.invalid/push",
+      authentication: { scheme: "ForgeToken" },
+    },
+  });
+
+  const lines = info.mock.calls.map((entry) => String(entry.arguments[0]));
+  for (const [contextId, delivery] of [
+    ["ctx-streaming", "streaming"],
+    ["ctx-polling", "polling"],
+    ["ctx-push", "push"],
+  ] as const) {
+    assert.ok(
+      lines.some(
+        (line) =>
+          line.includes("event=agent-status") &&
+          line.includes(`contextId=${contextId}`) &&
+          line.includes(`delivery=${delivery}`),
+      ),
+      `expected an agent-status line for ${contextId} with delivery=${delivery}`,
+    );
+  }
+  for (const [contextId, delivery] of [
+    ["ctx-polling", "polling"],
+    ["ctx-push", "push"],
+  ] as const) {
+    assert.ok(
+      lines.some(
+        (line) =>
+          line.includes("SendMessage response") &&
+          line.includes(`contextId=${contextId}`) &&
+          line.includes(`delivery=${delivery}`),
+      ),
+      `expected a SendMessage response line for ${contextId} with delivery=${delivery}`,
+    );
+  }
+});
+
 test("rejects a push webhook URL that is not a public https URL", async (t) => {
   const { calls, pushFetch } = recordingPushFetch();
   const { request, token } = await createFixture(t, {

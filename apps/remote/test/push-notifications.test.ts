@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { StreamResponse } from "@a2a-js/sdk";
+import { type StreamResponse, TaskState } from "@a2a-js/sdk";
 import type { PushNotificationStore } from "@a2a-js/sdk/server";
 import {
   createPushNotificationSender,
+  createPushNotificationStore,
   isAllowedPushUrl,
 } from "../src/push-notifications.js";
 
@@ -255,4 +256,75 @@ test("does not retry a rejected callback", async () => {
 
     assert.equal(attempts, 1, String(status));
   }
+});
+
+test("logs each delivered push without the token or the callback path", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const sender = createPushNotificationSender(forgeTokenStore, {
+    pushFetch: async () =>
+      new Response(JSON.stringify({ ignored: true }), { status: 202 }),
+  });
+
+  await sender.send(
+    {
+      payload: {
+        $case: "statusUpdate",
+        value: {
+          taskId: "task-1",
+          contextId: "context-1",
+          status: { state: TaskState.TASK_STATE_COMPLETED },
+        },
+      },
+    } as unknown as StreamResponse,
+    callContext({ system: "system-token" }),
+  );
+
+  const lines = info.mock.calls.map((entry) => String(entry.arguments[0]));
+  const sent = lines.find((line) =>
+    line.includes("[remote → webhook] push notification sent"),
+  );
+  assert.ok(sent, lines.join("\n"));
+  for (const expected of [
+    "taskId=task-1",
+    "event=statusUpdate",
+    "state=TASK_STATE_COMPLETED",
+    "status=202",
+    "ignored=true",
+    "webhookHost=a2a.example.invalid",
+  ])
+    assert.ok(sent.includes(expected), `${expected} in ${sent}`);
+  assert.ok(!sent.includes("system-token"));
+  assert.ok(!sent.includes("/callback"));
+});
+
+test("logs a registered push callback without the token or the callback path", async (t) => {
+  const info = t.mock.method(console, "info", () => {});
+  const store = createPushNotificationStore();
+
+  await store.save(
+    "task-1",
+    { user: { userName: "user", isAuthenticated: true } } as never,
+    {
+      tenant: "",
+      id: "push-config-789",
+      taskId: "task-1",
+      url: "https://hooks.example.invalid/secret/path?sig=abc",
+      token: "notification-token",
+      authentication: { scheme: "ForgeToken", credentials: "" },
+    },
+  );
+
+  const lines = info.mock.calls.map((entry) => String(entry.arguments[0]));
+  const registered = lines.find((line) =>
+    line.includes("[Jira → remote] push notification callback registered"),
+  );
+  assert.ok(registered, lines.join("\n"));
+  for (const expected of [
+    "taskId=task-1",
+    "webhookHost=hooks.example.invalid",
+    "authScheme=ForgeToken",
+  ])
+    assert.ok(registered.includes(expected), `${expected} in ${registered}`);
+  for (const secret of ["notification-token", "secret/path", "sig=abc"])
+    assert.ok(!registered.includes(secret), secret);
 });

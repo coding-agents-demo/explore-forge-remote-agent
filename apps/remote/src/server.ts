@@ -43,7 +43,9 @@ import {
   redactSecrets,
 } from "./scenario-runner.js";
 import {
+  currentScenarioDelivery,
   currentScenarioTransport,
+  deliveryForJsonRpcRequest,
   runWithScenarioTransport,
   transportForJsonRpcMethod,
 } from "./scenario-transport.js";
@@ -166,7 +168,13 @@ function logJsonRpcReplies(
         // SendMessage, CancelTask): the task and its current state.
         const details = jsonRpcReplyDetails(body);
         log.info(
-          { ...details, message: firstLine(replyMessage(body)) },
+          {
+            ...details,
+            ...(method === "SendMessage"
+              ? { delivery: currentScenarioDelivery() }
+              : {}),
+            message: firstLine(replyMessage(body)),
+          },
           `[remote → Jira] ${method ?? "JSON-RPC"} response`,
         );
         if (verbose() && logBodies())
@@ -371,7 +379,11 @@ export function createA2aServer({
     diagnostics ??
     ((rawEvent: DiagnosticEvent) => {
       const traceId = currentTraceId();
-      const event = traceId ? { ...rawEvent, traceId } : rawEvent;
+      const event: DiagnosticEvent = {
+        ...rawEvent,
+        ...(traceId ? { traceId } : {}),
+        delivery: currentScenarioDelivery(),
+      };
       if (event.event === "scenario.transport.mismatch")
         log.warn(event, "[A2A] diagnostic");
       else if (
@@ -537,6 +549,7 @@ export function createA2aServer({
         runWithScenarioTransport(
           transportForJsonRpcMethod(jsonRpcMethod(request.body)),
           next,
+          deliveryForJsonRpcRequest(request.body),
         ),
       ),
     (

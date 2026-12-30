@@ -101,6 +101,15 @@ export function createPushNotificationStore(): PushNotificationStore {
         throw new RequestMalformedError(
           "Push notification URL must be a public https URL.",
         );
+      // Host and scheme only: the URL's path or query can be a secret.
+      log.info(
+        {
+          taskId,
+          webhookHost: new URL(config.url).host,
+          authScheme: config.authentication?.scheme || "none",
+        },
+        "[Jira → remote] push notification callback registered",
+      );
       await store.save(taskId, context, config);
     },
     load: (taskId, context) => store.load(taskId, context),
@@ -115,6 +124,33 @@ function taskIdOf(response: StreamResponse): string | undefined {
   const payload = response.payload;
   if (!payload) return undefined;
   return payload.$case === "task" ? payload.value.id : payload.value.taskId;
+}
+
+// The kind of event and the task state in a serialized StreamResponse, for the
+// log: `{"statusUpdate":{"status":{"state":"TASK_STATE_WORKING"}}}`.
+function describePush(body: string): { event?: string; state?: string } {
+  try {
+    const [event, payload] = Object.entries(JSON.parse(body))[0] ?? [];
+    const state = (payload as { status?: { state?: unknown } })?.status?.state;
+    return {
+      ...(event ? { event } : {}),
+      ...(typeof state === "string" ? { state } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
+// Jira answers 202 with `"ignored": true` when it took no action.
+async function ignoredByJira(result: Response): Promise<{ ignored?: true }> {
+  try {
+    const body: unknown = await result.json();
+    return (body as { ignored?: unknown })?.ignored === true
+      ? { ignored: true }
+      : {};
+  } catch {
+    return {};
+  }
 }
 
 type CallContext = Parameters<PushNotificationStore["load"]>[1];
@@ -219,7 +255,19 @@ export function createPushNotificationSender(
               redirect: "error",
               signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
             });
-            if (result.ok) break;
+            if (result.ok) {
+              log.info(
+                {
+                  taskId,
+                  ...describePush(body),
+                  status: result.status,
+                  ...(await ignoredByJira(result)),
+                  webhookHost,
+                },
+                "[remote → webhook] push notification sent",
+              );
+              break;
+            }
             // Which headers went out (never their values) helps to diagnose a
             // 401 or 403 from the webhook.
             warn(
