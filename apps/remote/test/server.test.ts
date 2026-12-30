@@ -12,6 +12,7 @@ import { createA2aServer, startupConfiguration } from "../src/server.js";
 
 type RequestOptions = {
   body: string;
+  headers?: Record<string, string>;
   contentType?: string;
   path?: string;
   token?: string;
@@ -184,6 +185,7 @@ async function createFixture(
       body,
       path = "/a2a/json-rpc",
       contentType = "application/json",
+      headers = {},
     }: RequestOptions) =>
       fetch(`${baseUrl}${path}`, {
         method: "POST",
@@ -192,6 +194,7 @@ async function createFixture(
           "a2a-version": "1.0",
           "content-type": contentType,
           "x-forge-oauth-user": "validated-user-token",
+          ...headers,
         },
         body,
       }),
@@ -331,12 +334,55 @@ test("pushes task updates to the webhook a SendMessage request registers", {
   assert.equal(call?.url, "https://hooks.example.invalid/push");
   assert.equal(call?.init?.method, "POST");
   assert.deepEqual(call?.init?.headers, {
-    "Content-Type": "application/a2a+json",
+    "Content-Type": "application/json",
     "X-A2A-Notification-Token": "webhook-token",
   });
   // A webhook must not be able to bounce the remote to another address.
   assert.equal(call?.init?.redirect, "error");
   assert.match(String(call?.init?.body), new RegExp(body.result.task.id));
+});
+
+test("authenticates Jira's ForgeToken callback with the forwarded app system token", {
+  timeout: 5000,
+}, async (t) => {
+  const { calls, firstCall, pushFetch } = recordingPushFetch();
+  const { request, token } = await createFixture(t, {
+    appId: "test",
+    pushFetch,
+  });
+
+  const response = await request({
+    token: token(),
+    headers: { "x-forge-oauth-system": "forwarded-system-token" },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: "forge-token",
+      method: "SendMessage",
+      params: {
+        message: {
+          contextId: "context-forge-token",
+          messageId: "message-forge-token",
+          role: "ROLE_USER",
+          parts: [{ text: "run with push" }],
+        },
+        configuration: {
+          returnImmediately: true,
+          taskPushNotificationConfig: {
+            id: "push-config-789",
+            url: "https://a2a.example.invalid/callback",
+            authentication: { scheme: "ForgeToken" },
+          },
+        },
+      },
+    }),
+  });
+
+  assert.equal(response.status, 200);
+  await firstCall;
+  assert.deepEqual(calls[0]?.init?.headers, {
+    "Content-Type": "application/json",
+    Authorization: "Bearer forwarded-system-token",
+  });
 });
 
 test("rejects a push webhook URL that is not a public https URL", async (t) => {

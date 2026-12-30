@@ -105,18 +105,22 @@ sample's streaming capability.
 The second connector, **Agent Simulator Push** (`minimal-connector-push`),
 sets `protocols.agent2Agent.jsonRpcTransport.pushNotifications: true`
 and `streaming: false`.
-Jira then registers a webhook with each message it sends,
-and the remote POSTs task updates to that webhook
-instead of Jira polling for them.
+Jira then registers a callback URL with each message it sends,
+and the remote POSTs task updates to it
+instead of Jira polling for them or holding a stream open.
+Callbacks authenticate with the app system token that Forge forwards to the remote,
+so the endpoint enables `auth.appSystemToken`
+and the manifest has the `read:app-system-token` scope.
 
 The two agents share one endpoint and one remote,
 so **Agent Simulator Push** runs the same scenarios as **Agent Simulator**;
 it adds no scenarios of its own.
 The remote Agent Card advertises `pushNotifications: true`,
-and the remote stores each registered webhook and sends the updates.
-The webhook URL comes from the request,
-so the remote accepts only public `https` URLs and does not follow redirects;
-see [push notifications in the compatibility reference](../../docs/reference/jira-remote-agent-a2a-compatibility.md#push-notifications).
+and the remote stores each registered callback and sends the updates.
+The callback URL comes from the request,
+so the remote accepts only public `https` URLs and does not follow redirects.
+For the callback format, authentication, and retries, see
+[push notifications in the compatibility reference](../../docs/reference/jira-remote-agent-a2a-compatibility.md#push-notifications).
 Unlike **Agent Simulator**,
 the push agent does not opt in to the configuration state API,
 so the admin page does not apply to it.

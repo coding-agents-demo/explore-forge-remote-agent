@@ -74,9 +74,11 @@ test("keeps delivering a task's updates after one of them fails", async () => {
     },
   } as unknown as PushNotificationStore;
   const delivered: string[] = [];
-  const sender = createPushNotificationSender(store, async (input) => {
-    delivered.push(String(input));
-    return new Response(null, { status: 200 });
+  const sender = createPushNotificationSender(store, {
+    pushFetch: async (input) => {
+      delivered.push(String(input));
+      return new Response(null, { status: 200 });
+    },
   });
   const update = {
     payload: {
@@ -115,9 +117,11 @@ test("sends both the notification token and the authentication credentials", asy
         },
       ],
     } as unknown as PushNotificationStore,
-    async (_input, init) => {
-      requests.push(init?.headers as Record<string, string>);
-      return new Response(null, { status: 200 });
+    {
+      pushFetch: async (_input, init) => {
+        requests.push(init?.headers as Record<string, string>);
+        return new Response(null, { status: 200 });
+      },
     },
   );
 
@@ -133,13 +137,122 @@ test("sends both the notification token and the authentication credentials", asy
 
   assert.deepEqual(requests, [
     {
-      "Content-Type": "application/a2a+json",
+      "Content-Type": "application/json",
       Authorization: "Bearer webhook-secret",
       "X-A2A-Notification-Token": "notification-token",
     },
     {
-      "Content-Type": "application/a2a+json",
+      "Content-Type": "application/json",
       Authorization: "Bearer webhook-secret",
     },
   ]);
+});
+
+// What Jira registers for a callback: the scheme names the credential, and the
+// credential itself is the app token from the request that started the task.
+const forgeTokenStore = {
+  load: async () => [
+    {
+      url: "https://a2a.example.invalid/callback",
+      token: "",
+      authentication: { scheme: "ForgeToken", credentials: "" },
+    },
+  ],
+} as unknown as PushNotificationStore;
+
+const statusUpdate = {
+  payload: {
+    $case: "statusUpdate",
+    value: { taskId: "task-1", contextId: "context-1" },
+  },
+} as unknown as StreamResponse;
+
+function callContext(tokens: { system?: string; user?: string }) {
+  return {
+    user: {
+      forgeRemoteContext: {
+        forwardedTokens: {
+          ...(tokens.system ? { system: { token: tokens.system } } : {}),
+          ...(tokens.user ? { user: { token: tokens.user } } : {}),
+        },
+      },
+    },
+  } as never;
+}
+
+test("authenticates a ForgeToken callback with the app system token", async () => {
+  const requests: { url: string; init: RequestInit | undefined }[] = [];
+  const sender = createPushNotificationSender(forgeTokenStore, {
+    pushFetch: async (input, init) => {
+      requests.push({ url: String(input), init });
+      return new Response(null, { status: 202 });
+    },
+  });
+
+  await sender.send(
+    statusUpdate,
+    callContext({ system: "system-token", user: "user-token" }),
+  );
+
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0]?.init?.headers, {
+    "Content-Type": "application/json",
+    Authorization: "Bearer system-token",
+  });
+});
+
+test("does not call back without the app system token, and never uses another credential", async () => {
+  const requests: string[] = [];
+  const sender = createPushNotificationSender(forgeTokenStore, {
+    pushFetch: async (input) => {
+      requests.push(String(input));
+      return new Response(null, { status: 202 });
+    },
+  });
+
+  await sender.send(statusUpdate, callContext({ user: "user-token" }));
+
+  assert.deepEqual(requests, []);
+});
+
+test("retries a transient failure after the time the webhook asks for", async () => {
+  const waits: number[] = [];
+  const statuses = [429, 503, 502, 202];
+  const attempts: number[] = [];
+  const sender = createPushNotificationSender(forgeTokenStore, {
+    delay: async (milliseconds) => {
+      waits.push(milliseconds);
+    },
+    pushFetch: async () => {
+      const status = statuses[attempts.length] ?? 202;
+      attempts.push(status);
+      return new Response(null, {
+        status,
+        headers: status === 429 ? { "Retry-After": "7" } : {},
+      });
+    },
+  });
+
+  await sender.send(statusUpdate, callContext({ system: "system-token" }));
+
+  // Three attempts at most: the third failure is not retried.
+  assert.deepEqual(attempts, [429, 503, 502]);
+  assert.deepEqual(waits, [7000, 5000]);
+});
+
+test("does not retry a rejected callback", async () => {
+  for (const status of [400, 401, 403, 415]) {
+    let attempts = 0;
+    const sender = createPushNotificationSender(forgeTokenStore, {
+      delay: async () => assert.fail("a rejected callback is not retried"),
+      pushFetch: async () => {
+        attempts += 1;
+        return new Response(null, { status });
+      },
+    });
+
+    await sender.send(statusUpdate, callContext({ system: "system-token" }));
+
+    assert.equal(attempts, 1, String(status));
+  }
 });

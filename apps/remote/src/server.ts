@@ -413,7 +413,7 @@ export function createA2aServer({
     }),
     new DefaultExecutionEventBusManager(),
     pushNotificationStore,
-    createPushNotificationSender(pushNotificationStore, pushFetch),
+    createPushNotificationSender(pushNotificationStore, { delay, pushFetch }),
   );
   const app = express();
   app.use(

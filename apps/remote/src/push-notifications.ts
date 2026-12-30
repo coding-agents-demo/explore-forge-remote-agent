@@ -1,4 +1,8 @@
-import type { StreamResponse, Task } from "@a2a-js/sdk";
+import type {
+  StreamResponse,
+  Task,
+  TaskPushNotificationConfig,
+} from "@a2a-js/sdk";
 import { RequestMalformedError } from "@a2a-js/sdk/errors";
 import {
   InMemoryPushNotificationStore,
@@ -113,65 +117,131 @@ function taskIdOf(response: StreamResponse): string | undefined {
   return payload.$case === "task" ? payload.value.id : payload.value.taskId;
 }
 
-// Like the SDK's DefaultPushNotificationSender (same payload, same headers,
-// updates for one task delivered in order), except that it does not follow
-// redirects, so an allowed webhook cannot send the remote to an address that
-// the store would have refused.
+type CallContext = Parameters<PushNotificationStore["load"]>[1];
+
+// Jira registers a callback with the authentication scheme `ForgeToken` and no
+// credentials: the callback authenticates with an app token that Forge
+// forwarded on the request that started the task. Jira accepts either the user
+// or the system token. The remote uses the system token, because it does not
+// depend on a user session, and never falls back to the other one.
+const FORGE_TOKEN_SCHEME = "ForgeToken";
+
+function forwardedSystemToken(context: CallContext): string | undefined {
+  const user: unknown = context.user;
+  const forwarded = (user as ForwardedTokens | undefined)?.forgeRemoteContext
+    ?.forwardedTokens;
+  const token = forwarded?.system?.token;
+  return typeof token === "string" && token ? token : undefined;
+}
+
+type ForwardedTokens = {
+  forgeRemoteContext?: {
+    forwardedTokens?: { system?: { token?: unknown } };
+  };
+};
+
+const MAX_ATTEMPTS = 3;
+const DEFAULT_RETRY_SECONDS = 5;
+// A transient failure: the webhook asks the sender to try again.
+const RETRYABLE_STATUSES = new Set([429, 502, 503]);
+
+// Like the SDK's DefaultPushNotificationSender (same payload, updates for one
+// task delivered in order), except that it
+// - does not follow redirects, so an allowed webhook cannot send the remote to
+//   an address that the store would have refused;
+// - sends the body as `application/json`, which Jira's callback requires;
+// - authenticates a `ForgeToken` callback with the app system token; and
+// - retries 429, 502 and 503, and nothing else, as Jira asks.
 export function createPushNotificationSender(
   store: PushNotificationStore,
-  pushFetch: typeof fetch = fetch,
+  {
+    delay = (milliseconds) =>
+      new Promise((resolve) => setTimeout(resolve, milliseconds)),
+    pushFetch = fetch,
+  }: {
+    delay?: (milliseconds: number) => Promise<void>;
+    pushFetch?: typeof fetch;
+  } = {},
 ): PushNotificationSender {
   const serializer = new V1PushNotificationSerializer();
   const chains = new Map<string, Promise<void>>();
+
+  function headersFor(
+    config: TaskPushNotificationConfig,
+    context: CallContext,
+  ): Record<string, string> | undefined {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+    };
+    // The token and the credentials are independent: the webhook may check
+    // either or both, so send whatever the caller registered.
+    if (config.token) headers["X-A2A-Notification-Token"] = config.token;
+    const { scheme, credentials } = config.authentication ?? {};
+    if (scheme === FORGE_TOKEN_SCHEME) {
+      const token = forwardedSystemToken(context);
+      if (!token) return undefined;
+      headers.Authorization = `Bearer ${token}`;
+    } else if (scheme && credentials) {
+      headers.Authorization = `${scheme} ${credentials}`;
+    }
+    return headers;
+  }
 
   // Never rejects: a failed delivery is logged, and the next update for the
   // task still goes out.
   async function deliver(
     response: StreamResponse,
     taskId: string,
-    context: Parameters<PushNotificationStore["load"]>[1],
+    context: CallContext,
     task: Task | undefined,
   ): Promise<void> {
-    const warn = (error: unknown, webhookHost?: string) =>
+    const warn = (error: string, webhookHost?: string) =>
       log.warn(
-        {
-          taskId,
-          ...(webhookHost ? { webhookHost } : {}),
-          error: error instanceof Error ? error.message : String(error),
-        },
+        { taskId, ...(webhookHost ? { webhookHost } : {}), error },
         "[remote → webhook] push notification failed",
       );
     try {
-      const { body, contentType } = serializer.serialize(response, task);
+      const { body } = serializer.serialize(response, task);
       for (const config of await store.load(taskId, context)) {
-        const headers: Record<string, string> = {
-          "Content-Type": contentType,
-        };
-        // The token and the credentials are independent: the webhook may
-        // check either or both, so send whatever the caller registered.
-        if (config.authentication?.scheme && config.authentication.credentials)
-          headers.Authorization = `${config.authentication.scheme} ${config.authentication.credentials}`;
-        if (config.token) headers["X-A2A-Notification-Token"] = config.token;
-        try {
-          const result = await pushFetch(config.url, {
-            method: "POST",
-            headers,
-            body,
-            redirect: "error",
-            signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
-          });
-          if (!result.ok)
-            // Which credentials went out (never their values) helps to
-            // diagnose a 401 or 403 from the webhook.
-            throw new Error(
+        const webhookHost = new URL(config.url).host;
+        const headers = headersFor(config, context);
+        if (!headers) {
+          warn("no app system token was forwarded for this task", webhookHost);
+          continue;
+        }
+        for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+          let retryAfter: number | undefined;
+          try {
+            const result = await pushFetch(config.url, {
+              method: "POST",
+              headers,
+              body,
+              redirect: "error",
+              signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
+            });
+            if (result.ok) break;
+            // Which headers went out (never their values) helps to diagnose a
+            // 401 or 403 from the webhook.
+            warn(
               `HTTP ${result.status} (sent: ${Object.keys(headers).join(", ")}; www-authenticate: ${result.headers.get("www-authenticate") ?? "none"})`,
+              webhookHost,
             );
-        } catch (error) {
-          warn(error, new URL(config.url).host);
+            if (!RETRYABLE_STATUSES.has(result.status)) break;
+            retryAfter =
+              Number(result.headers.get("retry-after")) ||
+              DEFAULT_RETRY_SECONDS;
+          } catch (error) {
+            warn(
+              error instanceof Error ? error.message : String(error),
+              webhookHost,
+            );
+            break;
+          }
+          if (attempt < MAX_ATTEMPTS) await delay(retryAfter * 1000);
         }
       }
     } catch (error) {
-      warn(error);
+      warn(error instanceof Error ? error.message : String(error));
     }
   }
 
