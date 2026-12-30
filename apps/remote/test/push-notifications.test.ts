@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { isAllowedPushUrl } from "../src/push-notifications.js";
+import type { StreamResponse } from "@a2a-js/sdk";
+import type { PushNotificationStore } from "@a2a-js/sdk/server";
+import {
+  createPushNotificationSender,
+  isAllowedPushUrl,
+} from "../src/push-notifications.js";
 
 test("allows https webhooks on public hosts", () => {
   for (const url of [
@@ -31,6 +36,12 @@ test("rejects loopback, private, link-local, and internal hosts", () => {
     "https://app.localhost/push",
     "https://metadata.google.internal/push",
     "https://printer.local/push",
+    // A trailing dot names the same host.
+    "https://localhost./push",
+    "https://app.localhost./push",
+    "https://printer.local./push",
+    "https://metadata.google.internal./push",
+    "https://127.0.0.1./push",
     "https://127.0.0.1/push",
     "https://127.1/push",
     "https://0x7f.0.0.1/push",
@@ -51,4 +62,38 @@ test("rejects loopback, private, link-local, and internal hosts", () => {
     "https://[::ffff:10.0.0.1]/push",
   ])
     assert.equal(isAllowedPushUrl(url), false, url);
+});
+
+test("keeps delivering a task's updates after one of them fails", async () => {
+  let loads = 0;
+  const store = {
+    load: async () => {
+      loads += 1;
+      if (loads === 1) throw new Error("store unavailable");
+      return [{ url: "https://hooks.example.invalid/push", token: "t" }];
+    },
+  } as unknown as PushNotificationStore;
+  const delivered: string[] = [];
+  const sender = createPushNotificationSender(store, async (input) => {
+    delivered.push(String(input));
+    return new Response(null, { status: 200 });
+  });
+  const update = {
+    payload: {
+      $case: "statusUpdate",
+      value: { taskId: "task-1", contextId: "context-1" },
+    },
+  } as unknown as StreamResponse;
+
+  // Both updates are queued before the first one fails.
+  const results = await Promise.allSettled([
+    sender.send(update, {} as never),
+    sender.send(update, {} as never),
+  ]);
+
+  assert.deepEqual(
+    results.map((result) => result.status),
+    ["fulfilled", "fulfilled"],
+  );
+  assert.deepEqual(delivered, ["https://hooks.example.invalid/push"]);
 });

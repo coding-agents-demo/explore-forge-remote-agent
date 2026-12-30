@@ -74,7 +74,8 @@ export function isAllowedPushUrl(value: string): boolean {
     return false;
   }
   if (url.protocol !== "https:" || url.username || url.password) return false;
-  const host = url.hostname.replace(/^\[|\]$/g, "");
+  // A trailing dot names the same host, so drop it before comparing names.
+  const host = url.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "");
   if (
     host === "localhost" ||
     INTERNAL_HOST_SUFFIXES.some((s) => host.endsWith(s))
@@ -123,37 +124,48 @@ export function createPushNotificationSender(
   const serializer = new V1PushNotificationSerializer();
   const chains = new Map<string, Promise<void>>();
 
+  // Never rejects: a failed delivery is logged, and the next update for the
+  // task still goes out.
   async function deliver(
     response: StreamResponse,
     taskId: string,
     context: Parameters<PushNotificationStore["load"]>[1],
     task: Task | undefined,
   ): Promise<void> {
-    const { body, contentType } = serializer.serialize(response, task);
-    for (const config of await store.load(taskId, context)) {
-      const headers: Record<string, string> = { "Content-Type": contentType };
-      if (config.authentication?.scheme && config.authentication.credentials)
-        headers.Authorization = `${config.authentication.scheme} ${config.authentication.credentials}`;
-      else if (config.token) headers["X-A2A-Notification-Token"] = config.token;
-      try {
-        const result = await pushFetch(config.url, {
-          method: "POST",
-          headers,
-          body,
-          redirect: "error",
-          signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
-        });
-        if (!result.ok) throw new Error(`HTTP ${result.status}`);
-      } catch (error) {
-        log.warn(
-          {
-            taskId,
-            webhookHost: new URL(config.url).host,
-            error: error instanceof Error ? error.message : String(error),
-          },
-          "[remote → webhook] push notification failed",
-        );
+    const warn = (error: unknown, webhookHost?: string) =>
+      log.warn(
+        {
+          taskId,
+          ...(webhookHost ? { webhookHost } : {}),
+          error: error instanceof Error ? error.message : String(error),
+        },
+        "[remote → webhook] push notification failed",
+      );
+    try {
+      const { body, contentType } = serializer.serialize(response, task);
+      for (const config of await store.load(taskId, context)) {
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+        };
+        if (config.authentication?.scheme && config.authentication.credentials)
+          headers.Authorization = `${config.authentication.scheme} ${config.authentication.credentials}`;
+        else if (config.token)
+          headers["X-A2A-Notification-Token"] = config.token;
+        try {
+          const result = await pushFetch(config.url, {
+            method: "POST",
+            headers,
+            body,
+            redirect: "error",
+            signal: AbortSignal.timeout(PUSH_TIMEOUT_MILLISECONDS),
+          });
+          if (!result.ok) throw new Error(`HTTP ${result.status}`);
+        } catch (error) {
+          warn(error, new URL(config.url).host);
+        }
       }
+    } catch (error) {
+      warn(error);
     }
   }
 
