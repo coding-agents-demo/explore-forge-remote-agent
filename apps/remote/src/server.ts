@@ -1,5 +1,9 @@
 import type { AgentCard } from "@a2a-js/sdk";
-import { DefaultRequestHandler, InMemoryTaskStore } from "@a2a-js/sdk/server";
+import {
+  DefaultExecutionEventBusManager,
+  DefaultRequestHandler,
+  InMemoryTaskStore,
+} from "@a2a-js/sdk/server";
 import { jsonRpcHandler } from "@a2a-js/sdk/server/express";
 import {
   ok,
@@ -23,6 +27,10 @@ import express, { type Express } from "express";
 import { createFakeOAuth } from "./fake-oauth.js";
 import { log, verbose } from "./logger.js";
 import {
+  createPushNotificationSender,
+  createPushNotificationStore,
+} from "./push-notifications.js";
+import {
   currentTraceId,
   runWithTraceId,
   traceIdFromHeaders,
@@ -35,7 +43,9 @@ import {
   redactSecrets,
 } from "./scenario-runner.js";
 import {
+  currentScenarioDelivery,
   currentScenarioTransport,
+  deliveryForJsonRpcRequest,
   runWithScenarioTransport,
   transportForJsonRpcMethod,
 } from "./scenario-transport.js";
@@ -55,6 +65,7 @@ type ServerOptions = {
   jiraFetch?: typeof fetch;
   jwksUrl?: string;
   logRequestData?: boolean;
+  pushFetch?: typeof fetch;
   remoteLogger?: RemoteLogRecordLogger;
   scenarioDirectory?: string;
   scenarios?: LoadedScenario[];
@@ -157,7 +168,13 @@ function logJsonRpcReplies(
         // SendMessage, CancelTask): the task and its current state.
         const details = jsonRpcReplyDetails(body);
         log.info(
-          { ...details, message: firstLine(replyMessage(body)) },
+          {
+            ...details,
+            ...(method === "SendMessage"
+              ? { delivery: currentScenarioDelivery() }
+              : {}),
+            message: firstLine(replyMessage(body)),
+          },
           `[remote → Jira] ${method ?? "JSON-RPC"} response`,
         );
         if (verbose() && logBodies())
@@ -301,6 +318,7 @@ const agentCard: AgentCard = {
       },
     ],
     streaming: true,
+    pushNotifications: true,
   },
   securitySchemes: {},
   securityRequirements: [],
@@ -338,6 +356,7 @@ export function createA2aServer({
   jiraFetch = fetch,
   jwksUrl = ATLASSIAN_FORGE_JWKS_URL,
   logRequestData,
+  pushFetch = fetch,
   remoteLogger: configuredRemoteLogger = remoteLogger,
   scenarioDirectory = process.env.SCENARIO_DIRECTORY,
   scenarios,
@@ -360,7 +379,11 @@ export function createA2aServer({
     diagnostics ??
     ((rawEvent: DiagnosticEvent) => {
       const traceId = currentTraceId();
-      const event = traceId ? { ...rawEvent, traceId } : rawEvent;
+      const event: DiagnosticEvent = {
+        ...rawEvent,
+        ...(traceId ? { traceId } : {}),
+        delivery: currentScenarioDelivery(),
+      };
       if (event.event === "scenario.transport.mismatch")
         log.warn(event, "[A2A] diagnostic");
       else if (
@@ -380,6 +403,7 @@ export function createA2aServer({
     diagnostics: reportDiagnostics,
     origin: process.env.OAUTH_PUBLIC_BASE_URL,
   });
+  const pushNotificationStore = createPushNotificationStore();
   const requestHandler = new DefaultRequestHandler(
     agentCard,
     new InMemoryTaskStore(),
@@ -399,6 +423,9 @@ export function createA2aServer({
             loadSteps: (id) => loadScenarioSteps(id, scenarioDirectory),
           }),
     }),
+    new DefaultExecutionEventBusManager(),
+    pushNotificationStore,
+    createPushNotificationSender(pushNotificationStore, { delay, pushFetch }),
   );
   const app = express();
   app.use(
@@ -522,6 +549,7 @@ export function createA2aServer({
         runWithScenarioTransport(
           transportForJsonRpcMethod(jsonRpcMethod(request.body)),
           next,
+          deliveryForJsonRpcRequest(request.body),
         ),
       ),
     (

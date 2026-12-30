@@ -33,6 +33,31 @@ modules:
             - uri: https://atlassian.com/a2a/ext/state-reason/v1
               description: Agent session state reason
               required: false
+    # A second agent for the same remote that opts in to push notifications:
+    # instead of Jira polling for updates, the remote POSTs task updates to a
+    # webhook that Jira registers with each request.
+    # It shares the endpoint, so it runs the same scenarios as Agent Simulator.
+    - key: minimal-connector-push
+      name: Agent Simulator Push
+      icon: resource:agent-resources;icons/agent-robot.svg
+      description: Simulates a completed task and reports progress by push notification.
+      productContexts:
+        - jira
+      protocols:
+        agent2Agent:
+          version: "1.0"
+          jsonRpcTransport:
+            endpoint: a2a-json-rpc
+            streaming: false
+            pushNotifications: true
+          extensions:
+            - uri: https://a2ui.org/a2a-extension/a2ui/v0.9
+              description: A2UI
+              required: false
+            # The state-reason extension name is a temporary placeholder and is not settled.
+            - uri: https://atlassian.com/a2a/ext/state-reason/v1
+              description: Agent session state reason
+              required: false
   # The admin page where a Jira admin sets the agent's configurationState.
   jira:adminPage:
     - key: config-state-admin
@@ -54,6 +79,8 @@ modules:
         path: /a2a/json-rpc
       # Jira forwards the invoking user's token in `x-forge-oauth-user` on message
       # and task requests, so the remote can call the Jira REST API as that user.
+      # It also forwards the app's system token in `x-forge-oauth-system`, which
+      # the push agent's remote uses to authenticate its push callbacks.
       auth:
         appSystemToken:
           enabled: true

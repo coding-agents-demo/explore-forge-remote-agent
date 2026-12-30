@@ -52,6 +52,78 @@ broadening this sample into a durable or relay-based design.
 | Immediate authentication | Polling (`SendMessage`) with immediate return semantics | Initial `auth-required` | Supported as a distinct immediate paused response. | Do not invent a working event solely for presentation. | `apps/scenarios/auth-resume.yaml`. |
 | Incremental progress | Streaming (`SendStreamingMessage`) | Full event sequence | Jira receives each event on the open stream. | Preserve events; do not apply polling compaction. | `apps/remote/test/scenario-transport.test.ts`. |
 | Later polling update | Polling (`GetTask`) | Current persisted task state | Jira receives the latest meaningful status on its next poll. | Keep task state separate from request transport. | `apps/remote/test/server.test.ts` delayed-progress coverage. |
+| Push notification | Push (`SendMessage` with `returnImmediately` and a registered callback) | Every task event the remote publishes: the initial task, each status update, and each artifact update | The remote POSTs each event to the callback URL, in order per task, as `application/json`. Jira acts only on terminal, `input-required`, and `auth-required` states, and then reads the result with `GetTask`, never from the callback body. See [Push notifications](#push-notifications). | Keep task state separate from request transport. | `apps/remote/test/server.test.ts` push coverage and `apps/remote/test/push-notifications.test.ts`. |
+
+## Push notifications
+
+The Forge manifest declares two agents that share this remote and its Agent Card.
+**Agent Simulator Push** opts in to push notifications with
+`jsonRpcTransport.pushNotifications: true`.
+Jira then uses push instead of streaming for that agent.
+**Agent Simulator** does not opt in,
+so Jira never registers a callback for it,
+even though the shared Agent Card advertises `pushNotifications: true`.
+
+For the push agent, Jira's `SendMessage` carries
+`configuration.returnImmediately: true` and a
+`taskPushNotificationConfig` with the callback `url` and
+`authentication: { "scheme": "ForgeToken" }`.
+The scheme names the credential; it carries no credentials of its own.
+The remote behaves as follows,
+following Atlassian's
+[Remote agents in Jira](https://developer.atlassian.com/platform/forge/remote-agents-in-jira/#push-notifications)
+guide:
+
+- **Authentication.**
+  A `ForgeToken` callback sends `Authorization: Bearer` with the app system token
+  that Forge forwarded in `x-forge-oauth-system`
+  on the request that started the task.
+  This needs `auth.appSystemToken.enabled: true` on the endpoint
+  and the `read:app-system-token` scope, which the manifest has.
+  The remote never uses the Forge Invocation Token,
+  and never falls back to the user token.
+  If the system token is missing, it sends no callback and logs a warning.
+  Credentials that a caller registers explicitly are sent as given,
+  and a registered `token` goes in `X-A2A-Notification-Token`.
+- **Content type.**
+  The body is `application/json`; Jira answers `415` to anything else.
+- **Retries.**
+  The remote retries `429`, `502`, and `503`, up to three attempts in all,
+  after `Retry-After` seconds or 5 seconds.
+  It does not retry `400`, `401`, `403`, or `415`.
+  A `403` can also mean the task's one-hour response window has expired.
+- **Result.**
+  Jira reads the result with `GetTask` after a callback,
+  and about every 10 minutes while a task runs.
+  The in-memory task store serves it,
+  so a remote restart loses tasks, as for the other delivery models.
+- **Webhook URL.**
+  The remote accepts only public `https` URLs and does not follow redirects.
+  It checks each URL as written and does not resolve host names,
+  so a name that points to a private address is not caught.
+  A production remote must also block private addresses at connect time.
+
+### Telling the delivery models apart in the logs
+
+The remote logs how Jira receives each task's updates
+in a `delivery` field on its task and status lines
+and on the `SendMessage response` line:
+
+| `delivery` | Request that started it | How Jira gets updates |
+| --- | --- | --- |
+| `streaming` | `SendStreamingMessage` | Over the open SSE response. |
+| `polling` | `SendMessage` without a callback | Jira calls `GetTask`. |
+| `push` | `SendMessage` with `taskPushNotificationConfig` | The remote POSTs to the callback URL. |
+
+For `push`, three more lines show the callback itself.
+`[Jira → remote] push notification callback registered`
+names the callback host and the authentication scheme.
+`[remote → webhook] push notification sent`
+names the event, the task state, and the HTTP status Jira answered with,
+plus `ignored=true` when Jira took no action.
+`[remote → webhook] push notification failed` names the status or error.
+None of them log the token or the URL path.
+A task that shows `delivery=push` but no `sent` lines did not reach Jira.
 
 ## Required invariants
 
